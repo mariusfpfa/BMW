@@ -1,0 +1,74 @@
+{
+  "id": "mariusfpfa_green_light",
+  "title": "Green Light",
+  "description": "The traffic light ahead on the instrument cluster and the HUD while you wait at it, and GO with BMW's gong when it turns green. Beside Maps on cluster, through its cluster-render",
+  "version": "0.1.0",
+  "vendor": "mariusfpfa",
+  "loggingId": "MGLA",
+  "iconGlyph": "GO",
+  "autostart": true,
+  "mguHmi": ["ID7"],
+  "requires": { "cluster-render": "0.9.2", "idrive7-renderd": "2.1.18" },
+  "signals": {
+    "de.bmw.infotainment.vehicle.Vehicle2": {
+      "statusCarSpeed2": "rs"
+    },
+    "de.bmw.dass.driverassistanceapplications.TrafficSignDisplayControl": {
+      "_optional": "BMW's own traffic-light display (on cars and in countries where BMW shows traffic lights)",
+      "displayForesight": "s"
+    },
+    "de.bmw.environmentalmodel.TrafficLightRecognitionFrontCameraLegacy": {
+      "_optional": "the front camera's traffic lights",
+      "_broadcasts": ["RecognitionTrafficLightCamera"]
+    },
+    "de.bmw.infotainment.gp.gongplayer.IGPCommand": {
+      "_optional": "the gong when the light turns green (the light still shows)",
+      "_methods": ["requestGong"]
+    }
+  },
+  "screens": [
+    {
+      "name": "MAIN",
+      "kind": "canvas",
+      "title": "Green Light",
+      "buttons": [
+        ["BTN_TEST", "Show a test light"],
+        ["BTN_SETTINGS", "Settings"]
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "showCluster",
+      "label": "On the instrument cluster",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "clusterPlace",
+      "label": "Place on the cluster",
+      "type": "choice",
+      "default": "middle",
+      "options": [["middle", "Top middle"], ["left", "Top left"], ["right", "Top right"]]
+    },
+    {
+      "key": "showHud",
+      "label": "On the head-up display",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "gong",
+      "label": "Gong when it turns green",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "cameraCodes",
+      "label": "Camera colour codes",
+      "type": "choice",
+      "default": "auto",
+      "options": [["auto", "Learn on this car"], ["a", "Green 3"], ["b", "Green 2, red 0 (G12)"]]
+    }
+  ]
+}

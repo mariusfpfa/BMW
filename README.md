@@ -8,6 +8,7 @@ Tools and apps for the iDrive 7 head unit (MGU) of a BMW, installed from the
 | [`native/cluster-render`](native/cluster-render) | the cluster renderer: one service that draws every app's layers on the instrument cluster and the HUD, on iDrive 7 and iDrive 8 |
 | [`native/waze-on-cluster`](native/waze-on-cluster) | the CarPlay map (Waze, Apple Maps or Google Maps) on the instrument cluster, drawn through cluster-render |
 | [`apps/robertn_waze_cluster`](apps/robertn_waze_cluster) | the iDrive app for it: Enable map, Disable map, status |
+| [`apps/mariusfpfa_green_light`](apps/mariusfpfa_green_light) | **Green Light**: the traffic light ahead on the cluster and the HUD, GO and the gong when it turns green; its own app beside Robert's Maps on cluster, built on the head unit from this repository (`mgu-repo.json`, `kit/`) |
 | [`release`](release) | builds and publishes the Store catalog |
 | `tools` | `oap_pack.js`, `oap_link.js`: pack the app |
 
@@ -18,6 +19,16 @@ In the Store, add the GitHub source `robertnisipeanu/idrive-apps` and install
 0.7.0 from mgu-store, then `cluster-render` and the Waze tool from here. One
 head-unit start activates the CarPlay patch. The Store removes them again:
 the app, then the tool, then the renderer.
+
+## Green Light
+
+[`apps/mariusfpfa_green_light`](apps/mariusfpfa_green_light/README.md) installs from this repository as a branch
+source in Robert's Store (`mgu-repo.json` lists only it), next to Robert's own Maps on cluster, whose updates keep
+coming from his source. The Store builds it on the head unit with the app kit in [`kit/`](kit) (idrive7-apps, MIT).
+
+```sh
+node tests/green_light/test.js
+```
 
 ## Build
 

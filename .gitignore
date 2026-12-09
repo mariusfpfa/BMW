@@ -6,3 +6,7 @@ native/*/build/
 *.tgz
 release/out/
 release/published/
+
+# the kit's build (mgu-repo.json): its output, and BMW's oap-sdk, which the head unit supplies and is never committed
+dist/
+oap-sdk/
