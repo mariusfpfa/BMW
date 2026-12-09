@@ -52,14 +52,12 @@ so you can check where it shows.
 You need Robert's Store with **Maps on cluster** installed (that installs `cluster-render` 0.9.2 or newer, which
 this app requires).
 
-1. Make the Store able to read this repository. It's private, so in the Store go to Settings > **Accounts** and
-   use **Sign in with GitHub** (with the [mgu-store GitHub App](https://github.com/apps/mgu-store) installed on
-   this repository) or **Add token** (a fine-grained token with **Contents: Read-only** on this repository).
-2. Settings > **Add source**: `mariusfpfa/bmw`, and pick the **branch** the app is on (`main` once it's merged).
-   Not Releases: this repository has none for the app.
-3. Install **Green Light**. The Store builds it on the head unit and installs the kit's GPU renderer
+1. In the Store, Settings > **Add source**: `mariusfpfa/bmw`, and pick the **branch** the app is on (`main` once
+   it's merged). Not Releases: this repository has none for the app. The repository is public, so no account or
+   token is needed.
+2. Install **Green Light**. The Store builds it on the head unit and installs the kit's GPU renderer
    (`idrive7-renderd`, from the Store's default idrive7-apps source) if it's missing.
-4. Restart the head unit once, so the app starts in the background by itself. Then open it and press
+3. Restart the head unit once, so the app starts in the background by itself. Then open it and press
    **Show a test light**.
 
 To remove it, remove **Green Light** in the Store. Nothing of Robert's is touched.
