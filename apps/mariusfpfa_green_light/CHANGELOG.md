@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- **Gong sounds**: a page, opened from the app's screen, that lists what your car's gong request takes (read from the
+  car's own interface file) and plays one sound at a time: Play, Next sound, Previous sound, Next type. Every sound
+  plays once, only with the car standing and not during Stop all. It shows whether the car took each request and
+  what the gong player answered. Not yet tried on a car.
+- Listens to the gong player's answers (gongStatusChangeAndConfirmation) where the car has them.
+
 ## 0.1.1
 
 Fixes from a code review, still not tried on a car.

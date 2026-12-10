@@ -7,6 +7,7 @@
  *   - overlay.js: the light as alert layers on the cluster's map target and the HUD, against a stand-in client and
  *     against a stand-in cluster-render on a Unix socket (the real client and its messages);
  *   - service.js: the speed, the settings, Stop all and the test;
+ *   - gongs.js, and the Gong sounds page's engine and service parts: what the car's gong request takes, trying a sound;
  *   - main.js: the screen draws, with the kit's runtime.
  *
  *   node tests/green_light/test.js
@@ -26,6 +27,8 @@ const { GreenLight, foresightColour, gongForm, GONG_CALL, GONG_NUMBERS, GONG_REJ
 const O = require(path.join(APP, 'overlay.js'));
 const { createService, speedOf, SPEED_STALE_MS } = require(path.join(APP, 'service.js'));
 const { Canvas } = require(path.join(KIT, 'canvas.js'));
+const Gs = require(path.join(APP, 'gongs.js'));
+const { GONG_HEARD } = require(path.join(APP, 'green_light.js'));
 
 let checks = 0;
 const eq = (got, want, msg) => { checks += 1; assert.deepStrictEqual(got, want, msg); };
@@ -298,6 +301,150 @@ async function overlay() {
     server.close();
 }
 
+// A gong interface config as the installer might write it for IGPCommand (a guess: nothing about it is published).
+const enumOf = (n, e) => ({ n, t: 'Enum', e });
+const CAR = { methods: { requestGong: { schema: { e: [
+    enumOf('location', { FRONT_LEFT: 1, NONE: 0, FRONT_RIGHT: 2 }),
+    { n: 'identifier', t: 'UInt16' },
+    enumOf('duration', { SINGLE: 0, REPEAT: 1, CONTINUOUS: 2 }),
+    enumOf('type', { SAMPLE_GONG: 16, SYNTH_GONG: 17, BEEP: 3 }),
+    { n: 'distance', t: 'UInt8' },
+    { n: 'angle', t: 'Int16' },
+    { n: 'handle', t: 'UInt8' },
+] } } }, events: { gongStatusChangeAndConfirmation: { schema: { e: [{ n: 'handle', t: 'UInt8' }] } } } };
+
+async function gongPage() {
+    // gongs.js: what the request takes
+    const d = Gs.describe(CAR);
+    eq([d.ok, d.fields.map((f) => f.name)], [true, ['location', 'identifier', 'duration', 'type', 'distance', 'angle', 'handle']], 'the request\'s fields, in order');
+    eq(Gs.field(d, 'type').values, [['BEEP', 3], ['SAMPLE_GONG', 16], ['SYNTH_GONG', 17]], 'an enum\'s names, by number');
+    eq(Gs.field(d, 'identifier').range, [0, 65535], 'a number\'s range from its type');
+    let sel = Gs.start(d);
+    eq(sel, { identifier: 208, type: 'SAMPLE_GONG' }, 'starts at the sound known to work');
+    eq(Gs.request(d, sel), { location: 'NONE', identifier: 208, duration: 'SINGLE', type: 'SAMPLE_GONG', distance: 0, angle: 0 },
+        'the request: the dials, played once, the rest at nothing (no handle: the engine adds it)');
+    sel = Gs.step(d, sel, 'type', 1);
+    eq(sel.type, 'SYNTH_GONG', 'next type');
+    eq(Gs.step(d, sel, 'type', 1).type, 'BEEP', 'past the last type: the first');
+    eq([Gs.step(d, sel, 'identifier', 1).identifier, Gs.step(d, sel, 'identifier', -1).identifier], [209, 207], 'the sound number up and down');
+    eq([Gs.step(d, { identifier: 65535 }, 'identifier', 1).identifier, Gs.step(d, { identifier: 0 }, 'identifier', -1).identifier], [0, 65535],
+        'round at the number\'s ends');
+    eq([Gs.label(d, sel, 'type'), Gs.label(d, sel, 'identifier'), Gs.label(d, sel, 'angle')], ['SYNTH_GONG (17)', '208', '-'], 'the dials in words');
+    eq([Gs.takes(Gs.field(d, 'type')), Gs.takes(Gs.field(d, 'identifier')), Gs.takes(Gs.field(d, 'handle')), Gs.takes(Gs.field(d, 'type'), 12)],
+        ['3: BEEP 3, SAMPLE_GONG 16, SYNTH_GONG 17', 'a number (UInt16, 0 to 65535)', 'set by the app (UInt8)', '3: BEEP 3...'], 'what a field takes, in words');
+    const named = Gs.describe({ methods: { requestGong: { schema: { e: [enumOf('identifier', { CHIME_B: 209, CHIME_A: 208, CHIME_0: 1 }), enumOf('duration', { SINGLE: 0 })] } } } });
+    eq([Gs.start(named), Gs.step(named, Gs.start(named), 'identifier', 1).identifier], [{ identifier: 'CHIME_A' }, 'CHIME_B'],
+        'sounds the car names: from the known one, by name');
+    const plain = Gs.describe({ methods: { requestGong: { schema: { e: ['location', 'identifier', 'duration', 'type', 'distance', 'angle', 'handle'].map((n) => ({ n, t: 'UInt8' })) } } } });
+    eq(Gs.request(plain, Gs.start(plain)), { location: 0, identifier: 208, duration: 0, type: 16, distance: 0, angle: 0 }, 'all numbers: the numbers known to work');
+    eq([Gs.describe(null).ok, Gs.describe(null).why], [false, 'The car\'s gong interface was not found'], 'no config');
+    eq(Gs.describe({ methods: {} }).ok, false, 'no requestGong');
+    eq(Gs.describe({ methods: { requestGong: { schema: { e: [enumOf('duration', { REPEAT: 1 }), { n: 'identifier', t: 'UInt8' }] } } } }).why,
+        'No duration that plays once (SINGLE)', 'never a sound that repeats: no duration to play once, nothing played');
+    eq(Gs.describe({ methods: { requestGong: { schema: { e: [{ n: 'where', t: 'Struct' }, { n: 'identifier', t: 'UInt8' }] } } } }).why,
+        'A field the page cannot fill: where (Struct)', 'a field it cannot fill');
+
+    // the engine: the config kept, the gong player's answers, one gong as given
+    const subs = [], asked = [];
+    let heard = null, up = null, answer = () => null;
+    const sig = { watch: async () => ({}), proxy: async () => ({}), loadConfig: () => CAR,
+        on: async (p, n, fn) => { subs.push(n); if (n === GONG_HEARD) heard = fn; },
+        onAvailable: async (p, fn) => { up = fn; },
+        call: async (p, m, v) => { asked.push(v); const e = answer(v); if (e) throw e; return { accepted: v.handle }; } };
+    let t = 5;
+    const g = new GreenLight({ signals: sig, log, speed: () => 0, now: () => t, gong: () => false });
+    await g.start(); clearInterval(g.timer);
+    eq([g.gongConfig === CAR, subs.indexOf(GONG_HEARD) >= 0], [true, true], 'the config kept; the gong player\'s answers listened to');
+    heard({ handle: 81, status: 'PLAYING' });
+    eq(g.gongHeard, { at: 5, value: { handle: 81, status: 'PLAYING' } }, 'its answer kept');
+    let r = await g.askGong({ identifier: 209, type: 'BEEP' });
+    eq([r.ok, asked[0].identifier, asked[0].type, typeof asked[0].handle, r.result], [true, 209, 'BEEP', 'number', { accepted: asked[0].handle }],
+        'one gong as given, with a handle, whatever the gong setting');
+    answer = () => new Error('invalid enum value');
+    r = await g.askGong({ identifier: 1 });
+    eq([r.ok, r.error, r.timedOut], [false, 'invalid enum value', false], 'refused: why');
+    answer = () => new Error('Request timed out');
+    r = await g.askGong({ identifier: 1 });
+    eq([r.ok, r.timedOut], [false, true], 'no answer in time: may have played');
+    up(false);
+    const n = asked.length;
+    r = await g.askGong({ identifier: 1 });
+    eq([r.ok, asked.length], [false, n], 'the gong player away: not asked');
+    g.stop();
+    const subs2 = [];
+    const g2 = new GreenLight({ signals: Object.assign({}, sig, { loadConfig: () => ({ methods: CAR.methods }), on: async (p, n2) => { subs2.push(n2); } }), log, speed: () => 0, now: () => 0 });
+    await g2.start(); clearInterval(g2.timer);
+    eq(subs2.indexOf(GONG_HEARD), -1, 'a config without the answers: not asked for');
+    g2.stop();
+
+    // the service: trying sounds while parked
+    const kmh = 0;
+    let release = null;
+    const calls = [];
+    let reply = () => Promise.resolve();
+    const S = { showCluster: true, showHud: true, clusterPlace: 'middle', gong: false, cameraCodes: 'auto' };
+    let panic = null, gongUp = null;
+    const signals = {
+        watch: async (iface, inst, h) => { if (h.statusCarSpeed2) setImmediate(() => h.statusCarSpeed2({ speedVehicleCentreOfGravity: kmh * 64 })); return {}; },
+        proxy: async () => ({}), on: async () => {}, onAvailable: async (p, fn) => { gongUp = fn; }, loadConfig: () => CAR,
+        call: (p, m, v) => { calls.push(v); return reply(v); },
+    };
+    class FakeOverlay { show() {} status() { return { renderer: 'connected', cluster: 'hidden', hud: 'hidden' }; } close() {} }
+    const svc = createService({ signals, log, settings: { get: (k) => S[k], onChange() {} }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')),
+        onPanic: (fn) => { panic = fn; }, Overlay: FakeOverlay, canvas: () => null });
+    await svc.ready; await tick();
+    clearInterval(svc.green.timer);
+    let pg = svc.gongs();
+    eq([pg.ok, pg.sel, pg.last, pg.busy], [true, { identifier: 208, type: 'SAMPLE_GONG' }, null, false], 'the page: the known sound chosen, nothing tried');
+    eq(svc.gongTry(null), null, 'Play');
+    await svc.pending;
+    const sent = (v) => [v.identifier, v.type, v.duration, v.location];
+    eq([calls.length, sent(calls[0]), typeof calls[0].handle], [1, [208, 'SAMPLE_GONG', 'SINGLE', 'NONE'], 'number'], 'the chosen sound, once (the gong setting off does not matter here)');
+    eq([svc.gongs().last.ok, svc.gongs().last.sel], [true, { identifier: 208, type: 'SAMPLE_GONG' }], 'the car took it');
+    svc.gongTry('identifier', 1); await svc.pending;
+    svc.gongTry('type', 1); await svc.pending;
+    svc.gongTry('identifier', -1); await svc.pending;
+    eq(calls.slice(1).map(sent), [[209, 'SAMPLE_GONG', 'SINGLE', 'NONE'], [209, 'SYNTH_GONG', 'SINGLE', 'NONE'], [208, 'SYNTH_GONG', 'SINGLE', 'NONE']],
+        'Next sound, Next type, Previous sound: each plays at once');
+    reply = () => new Promise((res) => { release = res; });
+    eq(svc.gongTry('identifier', 1), null, 'a slow answer');
+    eq([svc.gongTry('identifier', 1), svc.gongs().busy, svc.gongs().sel.identifier], ['Still asking for the last sound', true, 209],
+        'while asking: nothing more, and the choice stays');
+    await tick(); release(); await svc.pending;
+    eq(svc.gongs().busy, false, 'answered');
+    reply = () => Promise.reject(new Error('invalid enum value'));
+    svc.gongTry(null); await svc.pending;
+    eq([svc.gongs().last.ok, svc.gongs().last.error], [false, 'invalid enum value'], 'refused: kept for the page');
+    reply = () => Promise.resolve();
+    const before = calls.length;
+    panic(true);
+    eq(svc.gongTry(null), 'Stop all is on: no sound', 'Stop all: no sound');
+    panic(false);
+    eq(calls.length, before, 'nothing asked');
+    svc.close();
+
+    const svc2 = createService({ signals: Object.assign({}, signals, { watch: async (i, n2, h) => { if (h.statusCarSpeed2) setImmediate(() => h.statusCarSpeed2({ speedVehicleCentreOfGravity: 20 * 64 })); return {}; } }),
+        log, settings: { get: (k) => S[k], onChange() {} }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')), Overlay: FakeOverlay, canvas: () => null });
+    await svc2.ready; await tick();
+    clearInterval(svc2.green.timer);
+    eq(svc2.gongTry(null), 'Only with the car standing', 'driving: no sound');
+    gongUp(false);
+    eq(svc2.gongs().up, false, 'the gong player\'s state for the page');
+    svc2.close();
+    const svc3 = createService({ signals: Object.assign({}, signals, { loadConfig: () => ({ methods: {} }) }), log, settings: { get: (k) => S[k], onChange() {} },
+        dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')), Overlay: FakeOverlay, canvas: () => null });
+    await svc3.ready;
+    clearInterval(svc3.green.timer);
+    eq([svc3.gongs().ok, svc3.gongTry(null)], [false, 'The car\'s gong interface has no requestGong'], 'nothing it can play: says why');
+    svc3.close();
+    const svc4 = createService({ signals: Object.assign({}, signals, { proxy: async () => { throw new Error('no car'); } }), log, settings: { get: (k) => S[k], onChange() {} },
+        dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')), Overlay: FakeOverlay, canvas: () => null });
+    await svc4.ready;
+    clearInterval(svc4.green.timer);
+    eq(svc4.gongTry(null), 'The gong player is not reachable', 'no gong player');
+    svc4.close();
+}
+
 async function service() {
     let speedFn = null, foresight = null, panic = null, changed = null;
     const gongs = [];
@@ -402,42 +549,82 @@ async function screen() {
     const S = {};
     spec.settings.forEach((s) => { S[s.key] = s.default; });
     const signals = { watch: async () => ({ error: 'no car here' }), proxy: async () => { throw new Error('no car here'); }, on: async () => {}, call: async () => {} };
+    let texts = [], images = 0;
+    const shot = (w, h) => { const cv = new Recorder(w, h), text = cv.text.bind(cv); texts = []; cv.text = (s2, ...a) => { texts.push(String(s2)); return text(s2, ...a); }; return cv; };
+    // the app's screens on a background: { frames: screen -> draw, clicks, opened, gfx: images drawn by name }
+    const open = async (background) => {
+        const o = { frames: {}, clicks: {}, opened: [], gfx: [] };
+        await impl.start({
+            background, settings: { get: (k) => S[k] }, theme: () => themes.theme('m_tricolour'), onTab() {},
+            ui: { image: async (n) => { images += 1; o.gfx.push(n); }, onClick: (b, fn) => { o.clicks[b] = fn; }, open: (n) => { o.opened.push(n); } },
+            loop: (n, fps, fn) => { o.frames[n] = fn; },
+            canvas: shot,
+        });
+        return o;
+    };
     const bg = await impl.background({ signals, log, settings: { get: (k) => S[k], onChange() {} }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')), onPanic() {} });
     await bg.ready;
-    let frame = null, texts = [], images = 0;
-    const clicks = {};
-    await impl.start({
-        background: bg, settings: { get: (k) => S[k] }, theme: () => themes.theme('m_tricolour'), onTab() {},
-        ui: { image: async () => { images += 1; }, onClick: (b, fn) => { clicks[b] = fn; } },
-        loop: (n, fps, fn) => { frame = fn; },
-        canvas: (w, h) => { const cv = new Recorder(w, h), text = cv.text.bind(cv); texts = []; cv.text = (s, ...a) => { texts.push(String(s)); return text(s, ...a); }; return cv; },
-    });
-    await frame();
-    eq(images, 1, 'the screen draws');
-    eq(['Front camera\'s traffic lights', 'Camera colour codes', 'Renderer (cluster-render)'].every((s) => texts.indexOf(s) >= 0), true, 'its rows');
+    let sc = await open(bg);
+    await sc.frames.MAIN();
+    eq([images, sc.gfx], [1, ['MAIN_GFX']], 'the screen draws');
+    eq(['Front camera\'s traffic lights', 'Camera colour codes', 'Renderer (cluster-render)'].every((x) => texts.indexOf(x) >= 0), true, 'its rows');
     eq(texts.indexOf('Learning: stop at a red light, then drive off on green') >= 0, true, 'codes still to learn');
-    eq(Object.keys(clicks).sort(), ['BTN_TEST'], 'the test button (Settings is the kit\'s)');
-    clicks.BTN_TEST();
-    await frame();
+    eq(Object.keys(sc.clicks).sort(), ['BTN_GONGS', 'BTN_G_NEXT', 'BTN_G_PLAY', 'BTN_G_PREV', 'BTN_G_TYPE', 'BTN_TEST'], 'its buttons (Settings is the kit\'s)');
+    sc.clicks.BTN_TEST();
+    await sc.frames.MAIN();
     eq(texts.indexOf('Test: red, then green with GO and the gong') >= 0, true, 'the test says what it does');
+    eq(texts.some((x) => /is$/.test(x)), false, 'no line cut off');
+    sc.clicks.BTN_GONGS();
+    eq(sc.opened, ['GONGS'], 'Gong sounds opens its page');
+    await sc.frames.GONGS();
+    eq([sc.gfx[sc.gfx.length - 1], texts.indexOf('The car\'s gong interface was not found') >= 0, texts.indexOf('Nothing can be played from this page.') >= 0],
+        ['GONGS_GFX', true, true], 'the page without the gong player\'s interface: says so');
+    sc.clicks.BTN_G_PLAY();
+    await sc.frames.GONGS();
+    eq(texts.indexOf('The gong player is not reachable') >= 0, true, 'Play: why not');
     bg.close();
-    eq(texts.some((s) => /is$/.test(s)), false, 'no line cut off');
+
+    // the page with a gong player: its request's fields, the types, a sound tried
+    const played = [];
+    const sig2 = Object.assign({}, signals, { proxy: async () => ({}), loadConfig: () => CAR, onAvailable: async () => {},
+        call: async (p, m, v) => { played.push([v.identifier, v.type]); } });
+    const bg2 = await impl.background({ signals: sig2, log, settings: { get: (k) => S[k], onChange() {} }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')), onPanic() {} });
+    await bg2.ready;
+    sc = await open(bg2);
+    await sc.frames.GONGS();
+    eq(['location', 'identifier', 'duration', 'type', 'handle', '3: BEEP 3, SAMPLE_GONG 16, SYNTH_GONG 17', 'a number (UInt16, 0 to 65535)'].every((x) => texts.indexOf(x) >= 0), true,
+        'what the request takes');
+    eq(texts.some((x) => /^3: SINGLE 0, REPEAT 1, CONTINUOUS 2 +\(always SINGLE\)$/.test(x)), true, 'the duration: always once');
+    eq(['Sound number', '208', 'SAMPLE_GONG (16)', 'Types (3)', '> SAMPLE_GONG', '  BEEP', 'Each button plays one sound, once', 'Gong player: nothing heard back yet']
+        .every((x) => texts.indexOf(x) >= 0), true, 'the sound chosen and the list of types');
+    sc.clicks.BTN_G_NEXT();
+    await bg2.pending;
+    await sc.frames.GONGS();
+    eq([played, texts.indexOf('209') >= 0, texts.indexOf('Sound 209, SAMPLE_GONG (16): the car took it') >= 0], [[[209, 'SAMPLE_GONG']], true, true], 'Next sound: played, and said');
+    sc.clicks.BTN_G_TYPE();
+    await bg2.pending;
+    sc.clicks.BTN_G_PREV();
+    await bg2.pending;
+    sc.clicks.BTN_G_PLAY();
+    await bg2.pending;
+    eq(played.slice(1), [[209, 'SYNTH_GONG'], [208, 'SYNTH_GONG'], [208, 'SYNTH_GONG']], 'Next type, Previous sound, Play');
+    bg2.green.gongHeard = { at: 0, value: { handle: 84, status: 'FINISHED' } };
+    await sc.frames.GONGS();
+    eq(texts.indexOf('Gong player said: {"handle":84,"status":"FINISHED"}') >= 0, true, 'the gong player\'s answer, as it came');
+    eq(texts.some((x) => x.length > 72), false, 'no line too long for its place');
+    bg2.close();
 
     // safe mode, or the background failed: no ctx.background, nothing built, the screen says so
-    texts = [];
     let built = 0;
     const Ov = require(path.join(APP, 'overlay.js')).Overlay;
     const proto = Ov.prototype.show;
     Ov.prototype.show = function () { built += 1; return proto.apply(this, arguments); };
-    await impl.start({
-        settings: { get: (k) => S[k] }, theme: () => themes.theme('m_tricolour'), onTab() {},
-        ui: { image: async () => { images += 1; }, onClick: (b, fn) => { clicks[b] = fn; } },
-        loop: (n, fps, fn) => { frame = fn; },
-        canvas: (w, h) => { const cv = new Recorder(w, h), text = cv.text.bind(cv); texts = []; cv.text = (s, ...a) => { texts.push(String(s)); return text(s, ...a); }; return cv; },
-    });
-    await frame();
+    sc = await open(undefined);
+    await sc.frames.MAIN();
     Ov.prototype.show = proto;
     eq([texts.some((x) => x.indexOf('safe mode') >= 0), built], [true, 0], 'safe mode: says so, starts nothing');
+    await sc.frames.GONGS();
+    eq(sc.gfx[sc.gfx.length - 1], 'GONGS_GFX', 'safe mode: the gong page too');
     eq(spec.autostart === true && spec.requires['cluster-render'] !== undefined && spec.mguHmi.join() === 'ID7', true,
         'app.json: starts with the head unit, needs cluster-render, iDrive 7');
 }
@@ -446,6 +633,7 @@ async function screen() {
     await engine();
     await overlay();
     await service();
+    await gongPage();
     await screen();
     console.log('green light: ' + checks + ' checks pass');
     process.exit(0);

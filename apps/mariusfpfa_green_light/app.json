@@ -2,7 +2,7 @@
   "id": "mariusfpfa_green_light",
   "title": "Green Light",
   "description": "The traffic light ahead on the instrument cluster and the HUD while you wait at it, and GO with BMW's gong when it turns green. Beside Maps on cluster, through its cluster-render",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "vendor": "mariusfpfa",
   "loggingId": "MGLA",
   "iconGlyph": "GO",
@@ -23,7 +23,8 @@
     },
     "de.bmw.infotainment.gp.gongplayer.IGPCommand": {
       "_optional": "the gong when the light turns green (the light still shows)",
-      "_methods": ["requestGong"]
+      "_methods": ["requestGong"],
+      "_broadcasts": ["gongStatusChangeAndConfirmation"]
     }
   },
   "screens": [
@@ -33,7 +34,19 @@
       "title": "Green Light",
       "buttons": [
         ["BTN_TEST", "Show a test light"],
+        ["BTN_GONGS", "Gong sounds"],
         ["BTN_SETTINGS", "Settings"]
+      ]
+    },
+    {
+      "name": "GONGS",
+      "kind": "canvas",
+      "title": "Gong sounds",
+      "buttons": [
+        ["BTN_G_PLAY", "Play"],
+        ["BTN_G_NEXT", "Next sound"],
+        ["BTN_G_PREV", "Previous sound"],
+        ["BTN_G_TYPE", "Next type"]
       ]
     }
   ],

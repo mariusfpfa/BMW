@@ -10,6 +10,9 @@
  *   svc.status()   -> what the app's screen shows
  *   svc.test()     -> red, then green with "GO" and the gong, on the places switched on; null, or why not (Stop all,
  *                     the car moving)
+ *   svc.gongs()    -> the Gong sounds page: what the car's gong request takes (gongs.js), the sound chosen, the last try
+ *   svc.gongTry(dial, dir) -> move a dial ('identifier' | 'type', by dir) and play that sound once; no dial: the
+ *                     chosen one again. null, or why not (Stop all, the car moving, no gong player, still asking)
  *   svc.close()
  *
  * Settings (app.json): showCluster, showHud (bool), clusterPlace ('middle' | 'left' | 'right'), gong (bool),
@@ -20,6 +23,7 @@ const fs = require('fs');
 const path = require('path');
 const { GreenLight } = require('./green_light.js');
 const { Overlay: DefaultOverlay } = require('./overlay.js');
+const gongs = require('./gongs.js');
 
 const VEHICLE = 'de.bmw.infotainment.vehicle.Vehicle2';
 const SPEED_FACTOR = 0.015625, SPEED_INVALID = 65535;     // statusCarSpeed2.speedVehicleCentreOfGravity -> km/h
@@ -88,10 +92,22 @@ function createService(o) {
         apply();
     })().catch((e) => log.error('green light: start: ' + (e && e.stack || e)));
 
-    return {
+    // the Gong sounds page: described from the gong player's config once the engine has read it
+    let gongDesc = null, gongFrom, gongSel = {}, gongBusy = false, gongLast = null;
+    const gongPage = () => {
+        if (!gongDesc || gongFrom !== green.gongConfig) {
+            gongFrom = green.gongConfig;
+            gongDesc = gongs.describe(gongFrom);
+            gongSel = gongs.start(gongDesc);
+        }
+        return gongDesc;
+    };
+
+    const api = {
         ready,
         green,
         overlay,
+        pending: null,      // the last gong try's answer (a promise), for tests
         status() {
             return {
                 speed: speedNow(), speedAt,
@@ -119,6 +135,34 @@ function createService(o) {
             step(null, redMs + greenMs);
             return null;
         },
+        gongs() {
+            const d = gongPage();
+            return { ok: d.ok, why: d.why, fields: d.fields, desc: d, sel: Object.assign({}, gongSel), busy: gongBusy, last: gongLast,
+                heard: green.gongHeard, up: green.gongUp, reachable: !!green.gong };
+        },
+        gongTry(dial, dir) {
+            const d = gongPage();
+            if (paused) return 'Stop all is on: no sound';
+            const v = speedNow();
+            if (v !== null && v > TEST_MAX_KMH) return 'Only with the car standing';
+            if (!green.gong) return 'The gong player is not reachable';
+            if (green.gongUp === false) return 'The gong player is not available now';
+            if (!d.ok) return d.why;
+            if (dial && !gongs.field(d, dial)) return 'This car\'s gong request has no ' + (dial === 'type' ? 'type' : 'sound number');
+            if (gongBusy) return 'Still asking for the last sound';
+            if (dial) gongSel = gongs.step(d, gongSel, dial, dir || 1);
+            const sel = Object.assign({}, gongSel), values = gongs.request(d, sel);
+            gongBusy = true;
+            log.info('green light: gong sounds: asking for ' + JSON.stringify(values));
+            api.pending = green.askGong(values).then((r) => {
+                gongBusy = false;
+                gongLast = { at: now(), sel, handle: r.handle, ok: r.ok, timedOut: !!r.timedOut, error: r.error || null, result: r.result };
+                log.info('green light: gong sounds: ' + gongs.label(d, sel, 'identifier') + ' / ' + gongs.label(d, sel, 'type') + ': '
+                    + (r.ok ? 'taken' + (r.result !== undefined ? ' (' + JSON.stringify(r.result) + ')' : '') : (r.timedOut ? 'no answer: ' : 'refused: ') + r.error));
+                return gongLast;
+            });
+            return null;
+        },
         close() {
             closed = true;
             endTest();
@@ -126,6 +170,7 @@ function createService(o) {
             overlay.close();
         },
     };
+    return api;
 }
 
 module.exports = { createService, speedOf, codeStore, TEST_RED_MS, TEST_GREEN_MS, SPEED_STALE_MS, TEST_MAX_KMH };

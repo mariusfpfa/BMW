@@ -84,6 +84,7 @@ const GONG_CALL = { location: 0, identifier: 208, duration: 'SINGLE', type: 'SAM
 const GONG_NUMBERS = { location: 0, identifier: 208, duration: 0, type: 16, distance: 0, angle: 0 };
 const GONG_TIMEOUT_MS = 2500;      // a gong request unanswered this long: timed out (it may well have played)
 const GONG_REJECTS = 2;            // the names refused this many times in a row (no form known): numbers from then on
+const GONG_HEARD = 'gongStatusChangeAndConfirmation';   // the gong player's answer (a broadcast)
 
 /* The gong request's form from the app's interface config for IGPCommand (signals.loadConfig): 'names' when
  * requestGong's duration and type are enums with the names SINGLE and SAMPLE_GONG (as alexp50's Cluster Light Keeper
@@ -97,6 +98,9 @@ function gongForm(cfg) {
     if (d.t === 'Enum' && t.t === 'Enum') return d.e && d.e.SINGLE === 0 && t.e && t.e.SAMPLE_GONG === 16 ? 'names' : null;
     return d.t !== 'Enum' && t.t !== 'Enum' ? 'numbers' : null;
 }
+
+/* The config names this (wherever its generator keeps broadcasts): asked for only then. */
+function mentions(cfg, name) { try { return !!cfg && JSON.stringify(cfg).indexOf('"' + name + '"') >= 0; } catch (e) { return false; } }
 
 /* A refused call that ran out of time (the gong player may have played it) rather than refused it. */
 const timedOut = (e, ms) => ms >= GONG_TIMEOUT_MS - 250 || /time.?out|timed out/i.test(String(e && e.message || e));
@@ -159,6 +163,8 @@ class GreenLight extends EventEmitter {
         this.gongUp = null;        // the gong player available (null: not known yet)
         this.gongForm = null;      // 'names' | 'numbers' from the interface config, null: not known
         this.gongRejected = 0;     // the names refused in a row
+        this.gongConfig = null;    // the app's interface config for IGPCommand (the Gong sounds page reads it)
+        this.gongHeard = null;     // the gong player's last confirmation: { at, value }
     }
 
     /* Started again after stop(): the tick runs again, on the watches made at the first start. */
@@ -178,7 +184,13 @@ class GreenLight extends EventEmitter {
             this.gong = await this.signals.proxy(GONG, '1');
             if (this.signals.onAvailable) await this.signals.onAvailable(this.gong, (on) => { this.gongUp = on; });
         } catch (e) { this.log.warn('green light: the gong: ' + (e && e.message || e)); }
-        try { this.gongForm = gongForm(this.signals.loadConfig ? this.signals.loadConfig(GONG) : null); } catch (e) { this.gongForm = null; }
+        try { this.gongConfig = this.signals.loadConfig ? this.signals.loadConfig(GONG) : null; } catch (e) { this.gongConfig = null; }
+        this.gongForm = gongForm(this.gongConfig);
+        // what the gong player says back (if this car's interface has it): shown on the Gong sounds page
+        if (this.gong && mentions(this.gongConfig, GONG_HEARD)) {
+            try { await this.signals.on(this.gong, GONG_HEARD, (v) => { this.gongHeard = { at: this.now(), value: v }; this.emit('gongHeard', v); }, this.log); }
+            catch (e) { this.log.warn('green light: the gong player\'s answers: ' + (e && e.message || e)); }
+        }
         if (this.gong) this.log.info('green light: the gong is asked for ' + (this.gongForm ? 'by ' + this.gongForm + ' (the interface config)' : 'by name first (the interface config says neither)'));
     }
 
@@ -391,6 +403,19 @@ class GreenLight extends EventEmitter {
     /* The gong now, as at a green after red (the app's test button). */
     testGong() { return this._playGong(); }
 
+    /* One gong as given (the Gong sounds page), whatever the gong setting: resolves to { ok, handle, result } or
+     * { ok: false, handle, error, timedOut } (a request unanswered in time may well have played). */
+    askGong(values) {
+        if (!this.gong || !this.signals.call) return Promise.resolve({ ok: false, handle: null, error: 'the gong player is not reachable' });
+        if (this.gongUp === false) return Promise.resolve({ ok: false, handle: null, error: 'the gong player is not available' });
+        this.gongHandle = (this.gongHandle + 1) & 255;
+        const handle = this.gongHandle, sent = Date.now();
+        return Promise.resolve()
+            .then(() => this.signals.call(this.gong, 'requestGong', Object.assign({ handle }, values), GONG_TIMEOUT_MS))
+            .then((result) => ({ ok: true, handle, result }),
+                (e) => ({ ok: false, handle, error: String(e && e.message || e), timedOut: timedOut(e, Date.now() - sent) }));
+    }
+
     shown() { return this.state; }
 
     found() {
@@ -401,5 +426,5 @@ class GreenLight extends EventEmitter {
     stop() { clearInterval(this.timer); this.timer = null; }
 }
 
-module.exports = { GreenLight, foresightColour, num, gongForm, RAW_GREEN, CODES, GONG_CALL, GONG_NUMBERS, GONG_REJECTS, CAM_CONFIRM_MS, CAM_KEEP_MS, CAM_MIX_MS, SLOW_KMH, GO_MS, QUIET_MS, LOOK_MS, RED_KEEP_MS,
+module.exports = { GreenLight, foresightColour, num, gongForm, GONG_HEARD, RAW_GREEN, CODES, GONG_CALL, GONG_NUMBERS, GONG_REJECTS, CAM_CONFIRM_MS, CAM_KEEP_MS, CAM_MIX_MS, SLOW_KMH, GO_MS, QUIET_MS, LOOK_MS, RED_KEEP_MS,
     OBJECT_MS, ASIDE_M, STOOD_MS, BETWEEN_MS, VOTES };

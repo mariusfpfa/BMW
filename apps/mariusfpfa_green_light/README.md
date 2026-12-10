@@ -47,6 +47,26 @@ The app's screen shows what it found: the camera, BMW's display, the codes learn
 renderer did with the light. **Show a test light** shows red, then green with GO and the gong, with the car parked,
 so you can check where it shows.
 
+## Gong sounds
+
+**Gong sounds** on the app's screen opens a page for trying the sounds BMW's gong player can play. Nothing about
+them is published: the one known to work is sound 208 of type `SAMPLE_GONG`, the one the green light plays.
+
+- **Left: what your car's gong request takes.** Every field of the request, read from your car's own interface
+  file. For a field with names (an enum) it lists them with their numbers; for a number, its range.
+- **Right: the sound chosen.** Its number, its type, the list of types (or of sounds, if your car names them), the
+  last try's result and what the gong player said back.
+- **Play** plays the chosen sound. **Next sound** and **Previous sound** move the sound number up or down by one and
+  play it. **Next type** moves to the next type and plays it.
+- Every sound plays **once** (duration `SINGLE`): the page never asks for a repeating one. The other fields
+  (location, distance, angle) are left at nothing (0).
+- Only with the car standing (3 km/h or less), not during Stop all, and one at a time.
+- "The car took it" means the gong player accepted the request, not that it made a sound: listen. A number with no
+  sound behind it is usually taken and stays silent. The gong player's answer, shown under it, may say more.
+- The app's log lists every sound tried and the answer.
+
+The gong when the light turns green is still sound 208, `SAMPLE_GONG`.
+
 ## Install
 
 You need Robert's Store with **Maps on cluster** installed (that installs `cluster-render` 0.9.2 or newer, which
@@ -62,9 +82,10 @@ this app requires).
 
 To remove it, remove **Green Light** in the Store. Nothing of Robert's is touched.
 
-## Not tried yet
+## On the car
 
-This app hasn't run on a car. What's most likely to need a change after the first drive:
+Version 0.1.1 has run on one car (iDrive 7): the light and the gong work. The Gong sounds page (0.2.0) hasn't run on
+a car yet. Worth knowing:
 
 - **Where the light sits** on the cluster and the HUD (Settings > Place on the cluster; the HUD position is fixed for
   now).
@@ -93,6 +114,6 @@ GPL-3.0-or-later, as the rest of this repository.
 ## Tests
 
 ```sh
-node tests/green_light/test.js         # the engine, the overlay (with a stand-in cluster-render), the service, the screen
+node tests/green_light/test.js         # the engine, the overlay (with a stand-in cluster-render), the service, the gong page, the screens
 node tests/green_light/make_icon.js    # draws icon.png again
 ```
