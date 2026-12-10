@@ -8,7 +8,8 @@
  *   const svc = createService({ signals, log, settings, dataDir, onPanic, canvas, Overlay, socketPath, now, testMs });
  *   await svc.ready;
  *   svc.status()   -> what the app's screen shows
- *   svc.test()     -> red, then green with "GO" and the gong, on the places switched on (the car parked)
+ *   svc.test()     -> red, then green with "GO" and the gong, on the places switched on; null, or why not (Stop all,
+ *                     the car moving)
  *   svc.close()
  *
  * Settings (app.json): showCluster, showHud (bool), clusterPlace ('middle' | 'left' | 'right'), gong (bool),
@@ -23,6 +24,9 @@ const { Overlay: DefaultOverlay } = require('./overlay.js');
 const VEHICLE = 'de.bmw.infotainment.vehicle.Vehicle2';
 const SPEED_FACTOR = 0.015625, SPEED_INVALID = 65535;     // statusCarSpeed2.speedVehicleCentreOfGravity -> km/h
 const TEST_RED_MS = 2500, TEST_GREEN_MS = 4000;
+const SPEED_POLL_MS = 1000;     // the speed read again this often (a field may notify only when it changes)
+const SPEED_STALE_MS = 5000;    // with its provider up, a speed older than this is not known: no light shows
+const TEST_MAX_KMH = 3;         // the test light only with the car standing (or its speed not known)
 
 /* statusCarSpeed2 -> km/h, or null. */
 function speedOf(v) {
@@ -46,18 +50,29 @@ function createService(o) {
     const log = o.log, settings = o.settings, now = o.now || Date.now;
     const on = (key) => settings.get(key) !== false;
     const pick = () => { const c = settings.get('cameraCodes'); return c === 'a' || c === 'b' ? c : 'auto'; };
-    let kmh = null, speedAt = 0, paused = false, testLight = null, testTimers = [], closed = false;
+    let kmh = null, speedAt = 0, speedWatch = null, speedSeenUp = false, paused = false, testLight = null, testTimers = [], closed = false;
+    // The speed now, or null: none yet, or stale. While its provider is up the watch reads it again every SPEED_POLL_MS,
+    // so a speed not heard of for SPEED_STALE_MS then is stale; once the provider was up and has gone, so is the last
+    // one. A provider that never said whether it is up (an older binding): the last speed, as nothing tells it is old.
+    const speedNow = () => {
+        if (kmh === null) return null;
+        if (speedWatch && speedWatch.available) { speedSeenUp = true; return now() - speedAt > SPEED_STALE_MS ? null : kmh; }
+        return speedWatch && speedSeenUp ? null : kmh;
+    };
 
     const green = new GreenLight({ signals: o.signals, log, now,
-        speed: () => kmh,
+        speed: speedNow,
         codes: pick,
         gong: () => on('gong') && !paused,
         learned: codeStore(path.join(o.dataDir || '.', 'green-light-codes.json'), log) });
     const Overlay = o.Overlay || DefaultOverlay;
     const overlay = new Overlay({ log, canvas: o.canvas, socketPath: o.socketPath });
 
+    const endTest = () => { testTimers.forEach(clearTimeout); testTimers = []; testLight = null; };
     const apply = () => {
         if (closed) return;
+        // a test running when Stop all comes or the car drives off: over at once
+        if (testLight && (paused || speedNow() > TEST_MAX_KMH)) endTest();
         const light = testLight || (paused ? null : green.shown());
         overlay.show(light, { cluster: on('showCluster'), hud: on('showHud'), place: settings.get('clusterPlace') || 'middle' });
     };
@@ -66,7 +81,8 @@ function createService(o) {
     if (o.onPanic) o.onPanic((stop) => { paused = !!stop; apply(); });
 
     const ready = (async () => {
-        const w = await o.signals.watch(VEHICLE, '1', { statusCarSpeed2: (v) => { kmh = speedOf(v); speedAt = now(); } }, log);
+        const w = speedWatch = await o.signals.watch(VEHICLE, '1', { statusCarSpeed2: (v) => { kmh = speedOf(v); speedAt = now(); if (testLight) apply(); } }, log,
+            { pollMs: SPEED_POLL_MS });
         if (w && w.error) log.warn('green light: the car\'s speed: ' + w.error + ' (without it no light shows)');
         await green.start();
         apply();
@@ -78,7 +94,7 @@ function createService(o) {
         overlay,
         status() {
             return {
-                speed: kmh, speedAt,
+                speed: speedNow(), speedAt,
                 found: green.found(),
                 camera: green.cameraUp,
                 display: !!(green.foresight && green.foresight.available),
@@ -89,22 +105,27 @@ function createService(o) {
                 overlay: overlay.status(),
             };
         },
+        /* The test light; refused (a reason returned) during Stop all or with the car moving. */
         test() {
-            testTimers.forEach(clearTimeout);
+            if (paused) return 'Stop all is on: no test light';
+            const v = speedNow();
+            if (v !== null && v > TEST_MAX_KMH) return 'Only with the car standing';
+            endTest();
             const [redMs, greenMs] = o.testMs || [TEST_RED_MS, TEST_GREEN_MS];
             const step = (light, ms, then) => testTimers.push(setTimeout(() => { testLight = light; if (then) then(); apply(); }, ms));
             testLight = { colour: 'red', go: false };
             apply();
             step({ colour: 'green', go: true }, redMs, () => { if (on('gong') && !paused) green.testGong(); });
             step(null, redMs + greenMs);
+            return null;
         },
         close() {
             closed = true;
-            testTimers.forEach(clearTimeout);
+            endTest();
             green.stop();
             overlay.close();
         },
     };
 }
 
-module.exports = { createService, speedOf, codeStore, TEST_RED_MS, TEST_GREEN_MS };
+module.exports = { createService, speedOf, codeStore, TEST_RED_MS, TEST_GREEN_MS, SPEED_STALE_MS, TEST_MAX_KMH };

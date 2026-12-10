@@ -25,7 +25,7 @@ async function background(bg) {
 /* Words for the screen. */
 function cameraWords(s) {
     if (s.camera) return ['Found', GREEN];
-    if (s.display) return ['Not reporting; BMW\'s light display is', AMBER];
+    if (s.display) return ['Not reporting (BMW\'s light display is used)', AMBER];
     return s.found === false ? ['Not found (30 s)', RED] : ['Looking...', null];
 }
 function codesWords(s) {
@@ -48,8 +48,24 @@ mgu.run({
     background,
     async start(ctx) {
         const { ui } = ctx;
-        const svc = ctx.background || await background(ctx);
+        // The service is made at the start in the background (impl.background). Without it the kit is in safe mode
+        // (failed starts in a row: no background work) or the start failed: the screen says so and runs nothing.
+        const svc = ctx.background || null;
         let notice = '', noticeUntil = 0;
+
+        async function idle() {
+            const t = ctx.theme(), cv = ctx.canvas(W, H).clear(t.bg);
+            G.frame(cv, t, ['Green light'], 0, [{ text: 'Not running', color: RED }]);
+            G.panel(cv, t, 24, 54, 1552, 458, 'The green light is not running');
+            cv.text('It did not start with the head unit: the app is in safe mode after failed starts, or its start failed.', 54, 150, 24, t.text);
+            cv.text('Restart the head unit. If this stays, save the app\'s log and report it.', 54, 196, 24, t.dim);
+            await ui.image('MAIN_GFX', cv);
+        }
+        if (!svc) {
+            ui.onClick('BTN_TEST', () => {});
+            ctx.loop('MAIN', 1, idle);
+            return;
+        }
 
         async function render() {
             const t = ctx.theme(), cv = ctx.canvas(W, H).clear(t.bg), s = svc.status(), ov = s.overlay;
@@ -74,9 +90,9 @@ mgu.run({
         }
 
         ui.onClick('BTN_TEST', () => {
-            svc.test();
-            notice = 'Test: red, then green with GO and the gong';
-            noticeUntil = Date.now() + 6500;
+            const no = svc.test();
+            notice = no || 'Test: red, then green with GO and the gong';
+            noticeUntil = Date.now() + (no ? 3500 : 6500);
         });
         if (ctx.onTab) ctx.onTab(() => {});
         ctx.loop('MAIN', 2, render);

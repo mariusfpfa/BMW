@@ -2,7 +2,7 @@
   "id": "mariusfpfa_green_light",
   "title": "Green Light",
   "description": "The traffic light ahead on the instrument cluster and the HUD while you wait at it, and GO with BMW's gong when it turns green. Beside Maps on cluster, through its cluster-render",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "vendor": "mariusfpfa",
   "loggingId": "MGLA",
   "iconGlyph": "GO",

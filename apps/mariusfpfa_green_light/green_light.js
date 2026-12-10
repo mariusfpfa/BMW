@@ -5,8 +5,9 @@
  * functions 0.9.154, so the alert runs as an app of its own beside Robert Nisipeanu's Maps on cluster. Changes:
  *   - no downloaded-map check (that app's light_map.js and its road_* modules are not here): `map` stays an option,
  *     and without it a camera light counts wherever the camera reports one;
- *   - the gong is asked for with the enum names BMW's audio interface takes (duration SINGLE, type SAMPLE_GONG, as
- *     alexp50's Cluster Light Keeper found), and with the numbers if the names are refused.
+ *   - the gong is asked for in the form the app's interface config names (enum names, duration SINGLE and type
+ *     SAMPLE_GONG, as alexp50's Cluster Light Keeper found, or numbers); with none known by name, and by number only
+ *     when the names are refused (_playGong).
  */
 /**
  * green_light - the traffic light ahead, on the cluster and the HUD, while the car is at most SLOW_KMH: its colour (red,
@@ -81,6 +82,24 @@ const MOVED_KMH = 3;
 // the gong as BMW's audio interface names its enums; GONG_NUMBERS as older builds sent it, tried when the names are refused
 const GONG_CALL = { location: 0, identifier: 208, duration: 'SINGLE', type: 'SAMPLE_GONG', distance: 0, angle: 0 };
 const GONG_NUMBERS = { location: 0, identifier: 208, duration: 0, type: 16, distance: 0, angle: 0 };
+const GONG_TIMEOUT_MS = 2500;      // a gong request unanswered this long: timed out (it may well have played)
+const GONG_REJECTS = 2;            // the names refused this many times in a row (no form known): numbers from then on
+
+/* The gong request's form from the app's interface config for IGPCommand (signals.loadConfig): 'names' when
+ * requestGong's duration and type are enums with the names SINGLE and SAMPLE_GONG (as alexp50's Cluster Light Keeper
+ * checks), 'numbers' when they are plain numbers, null when the config says neither. */
+function gongForm(cfg) {
+    const m = cfg && cfg.methods && cfg.methods.requestGong, fields = m && m.schema && m.schema.e;
+    if (!Array.isArray(fields)) return null;
+    const field = (n) => fields.filter((f) => f && f.n === n)[0];
+    const d = field('duration'), t = field('type');
+    if (!d || !t) return null;
+    if (d.t === 'Enum' && t.t === 'Enum') return d.e && d.e.SINGLE === 0 && t.e && t.e.SAMPLE_GONG === 16 ? 'names' : null;
+    return d.t !== 'Enum' && t.t !== 'Enum' ? 'numbers' : null;
+}
+
+/* A refused call that ran out of time (the gong player may have played it) rather than refused it. */
+const timedOut = (e, ms) => ms >= GONG_TIMEOUT_MS - 250 || /time.?out|timed out/i.test(String(e && e.message || e));
 
 /* An enum as the signal gives it (number, name, numeric text or { value }) -> its number, or null. */
 function num(v, names) {
@@ -137,6 +156,9 @@ class GreenLight extends EventEmitter {
         this.greenAt = -Infinity;  // when the camera last saw a green light object (other lights lose to a fresh green)
         this.gong = null;          // the gong player's proxy
         this.gongHandle = 80;
+        this.gongUp = null;        // the gong player available (null: not known yet)
+        this.gongForm = null;      // 'names' | 'numbers' from the interface config, null: not known
+        this.gongRejected = 0;     // the names refused in a row
     }
 
     /* Started again after stop(): the tick runs again, on the watches made at the first start. */
@@ -152,7 +174,12 @@ class GreenLight extends EventEmitter {
             await this.signals.on(p, 'RecognitionTrafficLightCamera', (v) => this.camera(v), this.log);
             if (this.signals.onAvailable) await this.signals.onAvailable(p, (on) => { if (on) this.cameraUp = true; });
         } catch (e) { this.log.warn('green light: the camera\'s traffic lights: ' + (e && e.message || e)); }
-        try { this.gong = await this.signals.proxy(GONG, '1'); } catch (e) { this.log.warn('green light: the gong: ' + (e && e.message || e)); }
+        try {
+            this.gong = await this.signals.proxy(GONG, '1');
+            if (this.signals.onAvailable) await this.signals.onAvailable(this.gong, (on) => { this.gongUp = on; });
+        } catch (e) { this.log.warn('green light: the gong: ' + (e && e.message || e)); }
+        try { this.gongForm = gongForm(this.signals.loadConfig ? this.signals.loadConfig(GONG) : null); } catch (e) { this.gongForm = null; }
+        if (this.gong) this.log.info('green light: the gong is asked for ' + (this.gongForm ? 'by ' + this.gongForm + ' (the interface config)' : 'by name first (the interface config says neither)'));
     }
 
     /* The camera's codes in use: { green, off: [], yellow: [] }. */
@@ -337,17 +364,27 @@ class GreenLight extends EventEmitter {
         return null;
     }
 
+    /* The gong: in the form the interface config names; with none known, by name, and by number only when the gong
+     * player refused the names (not when it timed out: it may have played, and a second request would gong twice).
+     * The numbers become the form only after GONG_REJECTS refusals in a row, so one bad moment does not decide it.
+     * Nothing is asked while the gong player is known to be away. */
     _playGong() {
-        if (!this.gong || !this.signals.call || !this.gongOn()) return;
+        if (!this.gong || !this.signals.call || !this.gongOn()) return Promise.resolve();
+        if (this.gongUp === false) { this.log.warn('green light: gong: the gong player is not available'); return Promise.resolve(); }
+        const warn = (e) => this.log.warn('green light: gong: ' + (e && e.message || e));
         const ask = (params) => {
             this.gongHandle = (this.gongHandle + 1) & 255;
-            return Promise.resolve(this.signals.call(this.gong, 'requestGong', Object.assign({ handle: this.gongHandle }, params), 2500));
+            return Promise.resolve(this.signals.call(this.gong, 'requestGong', Object.assign({ handle: this.gongHandle }, params), GONG_TIMEOUT_MS));
         };
-        if (this.gongNumbers) return ask(GONG_NUMBERS).catch((e) => this.log.warn('green light: gong: ' + (e && e.message || e)));
-        return ask(GONG_CALL).catch((e) => {
+        const form = this.gongForm || (this.gongRejected >= GONG_REJECTS ? 'numbers' : 'names');
+        const sent = Date.now();
+        return ask(form === 'names' ? GONG_CALL : GONG_NUMBERS).then(() => {
+            if (!this.gongForm && form === 'names') this.gongRejected = 0;
+        }, (e) => {
+            if (this.gongForm || form === 'numbers' || timedOut(e, Date.now() - sent)) return warn(e);
+            this.gongRejected += 1;
             this.log.warn('green light: gong by name refused (' + (e && e.message || e) + '): asking with numbers');
-            return ask(GONG_NUMBERS).then(() => { this.gongNumbers = true; })
-                .catch((e2) => this.log.warn('green light: gong: ' + (e2 && e2.message || e2)));
+            return ask(GONG_NUMBERS).catch(warn);
         });
     }
 
@@ -364,5 +401,5 @@ class GreenLight extends EventEmitter {
     stop() { clearInterval(this.timer); this.timer = null; }
 }
 
-module.exports = { GreenLight, foresightColour, num, RAW_GREEN, CODES, GONG_CALL, GONG_NUMBERS, CAM_CONFIRM_MS, CAM_KEEP_MS, CAM_MIX_MS, SLOW_KMH, GO_MS, QUIET_MS, LOOK_MS, RED_KEEP_MS,
+module.exports = { GreenLight, foresightColour, num, gongForm, RAW_GREEN, CODES, GONG_CALL, GONG_NUMBERS, GONG_REJECTS, CAM_CONFIRM_MS, CAM_KEEP_MS, CAM_MIX_MS, SLOW_KMH, GO_MS, QUIET_MS, LOOK_MS, RED_KEEP_MS,
     OBJECT_MS, ASIDE_M, STOOD_MS, BETWEEN_MS, VOTES };

@@ -21,10 +21,10 @@ const Module = require('module');
 const ROOT = path.join(__dirname, '..', '..');
 const APP = path.join(ROOT, 'apps', 'mariusfpfa_green_light');
 const KIT = path.join(ROOT, 'kit', 'runtime');
-const { GreenLight, foresightColour, GONG_CALL, GONG_NUMBERS, QUIET_MS, LOOK_MS, GO_MS, RED_KEEP_MS, CAM_CONFIRM_MS, CAM_KEEP_MS,
+const { GreenLight, foresightColour, gongForm, GONG_CALL, GONG_NUMBERS, GONG_REJECTS, QUIET_MS, LOOK_MS, GO_MS, RED_KEEP_MS, CAM_CONFIRM_MS, CAM_KEEP_MS,
     CAM_MIX_MS } = require(path.join(APP, 'green_light.js'));
 const O = require(path.join(APP, 'overlay.js'));
-const { createService, speedOf } = require(path.join(APP, 'service.js'));
+const { createService, speedOf, SPEED_STALE_MS } = require(path.join(APP, 'service.js'));
 const { Canvas } = require(path.join(KIT, 'canvas.js'));
 
 let checks = 0;
@@ -154,22 +154,67 @@ async function engine() {
         g3.stop();
     }
 
-    // the gong: by name; refused, by number from then on; off by setting
+    // the gong's form from the interface config (as the installer writes it: methods.requestGong.schema.e)
+    const enumField = (n, e) => ({ n, t: 'Enum', e });
+    const cfgNames = { methods: { requestGong: { schema: { e: [{ n: 'handle', t: 'UInt8' }, enumField('duration', { SINGLE: 0, REPEAT: 1 }),
+        enumField('type', { SAMPLE_GONG: 16 })] } } } };
+    const cfgNumbers = { methods: { requestGong: { schema: { e: [{ n: 'duration', t: 'UInt8' }, { n: 'type', t: 'UInt8' }] } } } };
+    eq([gongForm(cfgNames), gongForm(cfgNumbers), gongForm({ methods: {} }), gongForm(null),
+        gongForm({ methods: { requestGong: { schema: { e: [enumField('duration', { ONCE: 0 }), enumField('type', { SAMPLE_GONG: 16 })] } } } })],
+        ['names', 'numbers', null, null, null], 'the gong\'s form: names, numbers, or not known (an enum with other names)');
+
+    // the gong
     {
-        const asked = [];
-        let refuseNames = true, gongOn = true;
-        const sig = { watch: async () => ({}), proxy: async () => ({}), on: async () => {},
-            call: async (p, m, v) => { asked.push(v.type); if (refuseNames && typeof v.type === 'string') throw new Error('bad enum'); } };
-        const gg = new GreenLight({ signals: sig, log, speed: () => 0, now: () => 0, gong: () => gongOn });
-        await gg.start(); clearInterval(gg.timer);
-        await gg.testGong();
-        eq(asked, ['SAMPLE_GONG', 16], 'names refused: asked again with the numbers');
-        await gg.testGong();
-        eq(asked, ['SAMPLE_GONG', 16, 16], 'then the numbers at once');
-        gongOn = false; await gg.testGong();
-        eq(asked.length, 3, 'the gong switched off: not asked');
+        const gong = async (opts) => {
+            const asked = [];
+            let up = null;
+            const sig = { watch: async () => ({}), proxy: async () => ({}), on: async () => {},
+                onAvailable: async (p, fn) => { up = fn; },
+                loadConfig: () => { if (opts.cfg) return opts.cfg; throw new Error('no config'); },
+                call: async (p, m, v) => { asked.push(v.type); const e = opts.answer(v, asked.length); if (e) throw e; } };
+            const gg = new GreenLight({ signals: sig, log, speed: () => 0, now: () => 0, gong: () => opts.on !== false });
+            await gg.start(); clearInterval(gg.timer);
+            return { gg, asked, up: (v) => up(v) };
+        };
+        const refuse = (v) => (typeof v.type === 'string' ? new Error('bad enum value') : null);
+        let r = await gong({ cfg: cfgNames, answer: refuse });
+        await r.gg.testGong();
+        eq(r.asked, ['SAMPLE_GONG'], 'the config names the enums: by name only, no second try by number');
+        r.gg.stop();
+        r = await gong({ cfg: cfgNumbers, answer: () => null });
+        await r.gg.testGong();
+        eq(r.asked, [16], 'the config has numbers: by number');
+        r.gg.stop();
+        r = await gong({ answer: refuse });
+        await r.gg.testGong();
+        eq(r.asked, ['SAMPLE_GONG', 16], 'no config, the names refused: asked again by number');
+        await r.gg.testGong();
+        eq(r.asked, ['SAMPLE_GONG', 16, 'SAMPLE_GONG', 16], 'refused once: still the names first next time');
+        await r.gg.testGong();
+        eq(r.asked.slice(4), [16], 'refused ' + GONG_REJECTS + ' times in a row: the numbers at once');
+        r.gg.stop();
+        let n = 0;
+        r = await gong({ answer: (v) => (typeof v.type === 'string' && ++n === 1 ? new Error('bad enum value') : null) });
+        await r.gg.testGong(); await r.gg.testGong(); await r.gg.testGong();
+        eq(r.asked, ['SAMPLE_GONG', 16, 'SAMPLE_GONG', 'SAMPLE_GONG'], 'a refusal once, then the names taken: the names stay');
+        r.gg.stop();
+        r = await gong({ answer: (v) => (typeof v.type === 'string' ? new Error('Request timed out') : null) });
+        await r.gg.testGong();
+        eq(r.asked, ['SAMPLE_GONG'], 'the names timed out (it may have played): no second gong by number');
+        r.gg.stop();
+        r = await gong({ answer: () => null });
+        r.up(false);
+        await r.gg.testGong();
+        eq(r.asked, [], 'the gong player away: nothing asked');
+        r.up(true);
+        await r.gg.testGong();
+        eq(r.asked, ['SAMPLE_GONG'], 'back: asked');
+        r.gg.stop();
+        r = await gong({ answer: () => null, on: false });
+        await r.gg.testGong();
+        eq(r.asked, [], 'the gong switched off: not asked');
+        r.gg.stop();
         eq([GONG_CALL.duration, GONG_CALL.type, GONG_NUMBERS.duration, GONG_NUMBERS.type], ['SINGLE', 'SAMPLE_GONG', 0, 16], 'the two forms');
-        gg.stop();
     }
 }
 
@@ -290,7 +335,54 @@ async function service() {
     eq(svc.status().testing, false, 'test: over');
     const st = svc.status();
     eq([st.speed, st.codes, st.display], [0, 'auto', false], 'status for the screen');
+    panic(true);
+    eq(svc.test(), 'Stop all is on: no test light', 'Stop all: no test');
+    eq(shows[shows.length - 1][0], 'none', 'Stop all: the test light not shown');
+    panic(false);
+    speedFn({ speedVehicleCentreOfGravity: 640 });
+    eq(svc.test(), 'Only with the car standing', 'driving: no test');
+    speedFn({ speedVehicleCentreOfGravity: 0 });
+    eq(svc.test(), null, 'standing: the test runs');
+    eq(shows[shows.length - 1][0], 'red', 'test running');
+    panic(true);
+    eq([shows[shows.length - 1][0], svc.status().testing], ['none', false], 'Stop all during a test: over at once');
+    await wait(80);
+    eq([shows[shows.length - 1][0], gongs.length], ['none', 1], 'and no green or gong after');
+    panic(false);
+    svc.test();
+    speedFn({ speedVehicleCentreOfGravity: 640 });
+    eq([shows[shows.length - 1][0] === name(svc.green.shown()), svc.status().testing], [true, false], 'driving off during a test: over at once, back to the real light');
     svc.close();
+
+    // the speed goes stale: the provider up and no reading for SPEED_STALE_MS, or the provider gone
+    {
+        let t = 1000, sf = null;
+        const sw = { available: true };
+        const sig = Object.assign({}, signals, { watch: async (iface, inst, h) => { if (h.statusCarSpeed2) { sf = h.statusCarSpeed2; return sw; } return {}; } });
+        const s2 = createService({ signals: sig, log, settings, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')), now: () => t,
+            Overlay: FakeOverlay, canvas: () => null });
+        await s2.ready;
+        clearInterval(s2.green.timer);
+        sf({ speedVehicleCentreOfGravity: 0 });
+        eq(s2.status().speed, 0, 'a fresh speed');
+        t += SPEED_STALE_MS;
+        eq(s2.status().speed, 0, 'still fresh at the limit');
+        t += 1;
+        eq(s2.status().speed, null, 'no reading for longer: not known');
+        sf({ speedVehicleCentreOfGravity: 0 });
+        eq(s2.status().speed, 0, 'read again: known');
+        sw.available = false;
+        eq(s2.status().speed, null, 'the provider gone: not known');
+        s2.close();
+        const s3 = createService({ signals, log, settings, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mgl-')), now: () => t,
+            Overlay: FakeOverlay, canvas: () => null });
+        await s3.ready;
+        clearInterval(s3.green.timer);
+        speedFn({ speedVehicleCentreOfGravity: 0 });
+        t += 60000;
+        eq(s3.status().speed, 0, 'an older binding that never says whether it is up: the last speed');
+        s3.close();
+    }
 }
 
 async function screen() {
@@ -329,6 +421,23 @@ async function screen() {
     await frame();
     eq(texts.indexOf('Test: red, then green with GO and the gong') >= 0, true, 'the test says what it does');
     bg.close();
+    eq(texts.some((s) => /is$/.test(s)), false, 'no line cut off');
+
+    // safe mode, or the background failed: no ctx.background, nothing built, the screen says so
+    texts = [];
+    let built = 0;
+    const Ov = require(path.join(APP, 'overlay.js')).Overlay;
+    const proto = Ov.prototype.show;
+    Ov.prototype.show = function () { built += 1; return proto.apply(this, arguments); };
+    await impl.start({
+        settings: { get: (k) => S[k] }, theme: () => themes.theme('m_tricolour'), onTab() {},
+        ui: { image: async () => { images += 1; }, onClick: (b, fn) => { clicks[b] = fn; } },
+        loop: (n, fps, fn) => { frame = fn; },
+        canvas: (w, h) => { const cv = new Recorder(w, h), text = cv.text.bind(cv); texts = []; cv.text = (s, ...a) => { texts.push(String(s)); return text(s, ...a); }; return cv; },
+    });
+    await frame();
+    Ov.prototype.show = proto;
+    eq([texts.some((x) => x.indexOf('safe mode') >= 0), built], [true, 0], 'safe mode: says so, starts nothing');
     eq(spec.autostart === true && spec.requires['cluster-render'] !== undefined && spec.mguHmi.join() === 'ID7', true,
         'app.json: starts with the head unit, needs cluster-render, iDrive 7');
 }
